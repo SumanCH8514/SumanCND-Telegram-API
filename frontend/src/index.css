@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 180, 216, 0.45) rgba(255, 255, 255, 0.08);
+}
+
+body {
+  margin: 0;
+  font-family: "Segoe UI", "Trebuchet MS", "Gill Sans", sans-serif;
+  background: #0c1117;
+}
+
+.panel {
+  @apply rounded-2xl bg-panel/90 backdrop-blur-sm shadow-glow;
+}
+
+.input {
+  @apply w-full rounded-lg border border-slate-700 bg-panelAlt px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400 focus:border-accent focus:outline-none;
+}
+
+.button {
+  @apply inline-flex items-center justify-center rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-slate-950 transition hover:brightness-110;
+}
+
+.button-muted {
+  @apply inline-flex items-center justify-center rounded-lg border border-slate-600 bg-panelAlt px-3 py-2 text-sm text-slate-200 transition hover:border-accent;
+}
+
+.video-js {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100%;
+  background-color: #000;
+}
+
+.video-js .vjs-control-bar {
+  display: flex !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  z-index: 20;
+  background: rgba(3, 10, 20, 0.78) !important;
+}
+
+.video-js.vjs-user-inactive .vjs-control-bar {
+  opacity: 1 !important;
+}
+
+.video-js .vjs-tech {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: contain;
+}
+
+.video-js .vjs-button > .vjs-icon-placeholder:before,
+.video-js .vjs-time-control,
+.video-js .vjs-control-bar {
+  color: #ffffff !important;
+}
