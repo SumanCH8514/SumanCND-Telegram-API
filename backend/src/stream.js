@@ -45,6 +45,23 @@ function isFileReferenceError(error) {
   return msg.includes("FILE_REFERENCE_");
 }
 
+function safeDownloadName(value = "") {
+  const fallback = "media-file";
+  const cleaned = String(value || fallback)
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || fallback;
+}
+
+function summarizeError(error, detail) {
+  const text = String(detail || error || "").trim();
+  if (!text) {
+    return "Unknown transcoding error";
+  }
+  return text.slice(0, 4000);
+}
+
 async function streamMedia(req, res, next) {
   try {
     const chatId = String(req.params.chatId);
@@ -81,7 +98,10 @@ async function streamMedia(req, res, next) {
         break;
       } catch (error) {
         if (attempt === 0 && isFileReferenceError(error)) {
-          const refreshed = await telegram.refreshDocumentReference(chatId, messageId);
+          const refreshed = await telegram.refreshDocumentReference(chatId, messageId, {
+            username: row.chat_username,
+            title: row.chat_title
+          });
           if (refreshed) {
             db.upsertMedia(refreshed);
             row = db.getMediaByChatAndMessage(chatId, messageId);
@@ -98,12 +118,17 @@ async function streamMedia(req, res, next) {
 
     const extType = row.extension ? mime.lookup(row.extension) : false;
     const contentType = extType || row.mime_type || "application/octet-stream";
+    const downloadRequested = String(req.query.download || "").toLowerCase() === "1";
 
     res.status(hasRange ? 206 : 200);
     res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Content-Type", contentType);
     res.setHeader("Content-Length", String(chunkLength));
     res.setHeader("Cache-Control", "private, max-age=60");
+    if (downloadRequested) {
+      const fileName = safeDownloadName(row.file_name || `telegram-${row.message_id || "file"}`);
+      res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    }
 
     if (hasRange) {
       res.setHeader("Content-Range", `bytes ${start}-${end}/${totalSize}`);
@@ -132,7 +157,78 @@ async function streamMedia(req, res, next) {
 function transcodeInputUrl(chatId, messageId) {
   const c = encodeURIComponent(String(chatId));
   const m = encodeURIComponent(String(messageId));
-  return `http://127.0.0.1:${config.port}/api/stream/${c}/${m}`;
+  return `http://127.0.0.1:${config.port}${config.apiBasePath}/stream/${c}/${m}`;
+}
+
+function runProbeFfmpeg(inputUrl) {
+  return new Promise((resolve) => {
+    const args = [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-i",
+      inputUrl,
+      "-t",
+      "3",
+      "-map",
+      "0:v:0",
+      "-map",
+      "0:a:0?",
+      "-c:v",
+      "libx264",
+      "-preset",
+      "ultrafast",
+      "-crf",
+      "28",
+      "-c:a",
+      "aac",
+      "-f",
+      "null",
+      "-"
+    ];
+
+    const ffmpeg = spawn(config.ffmpegBinary, args, {
+      stdio: ["ignore", "ignore", "pipe"]
+    });
+
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      if (!ffmpeg.killed) {
+        ffmpeg.kill("SIGKILL");
+      }
+    }, 20_000);
+
+    ffmpeg.stderr.on("data", (buf) => {
+      stderr += buf.toString("utf8");
+      if (stderr.length > 4000) {
+        stderr = stderr.slice(-4000);
+      }
+    });
+
+    ffmpeg.on("error", (error) => {
+      clearTimeout(timer);
+      resolve({ ok: false, error: "Failed to start ffmpeg", detail: String(error?.message || error) });
+    });
+
+    ffmpeg.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        resolve({ ok: false, error: "Transcode probe timed out", detail: stderr || "No ffmpeg output captured." });
+        return;
+      }
+      if (code === 0) {
+        resolve({ ok: true });
+        return;
+      }
+      resolve({
+        ok: false,
+        error: "Transcoding failed",
+        detail: stderr || `ffmpeg exited with code ${code}`
+      });
+    });
+  });
 }
 
 async function transcodeMedia(req, res, next) {
@@ -144,8 +240,22 @@ async function transcodeMedia(req, res, next) {
       res.status(404).json({ error: "Media not found. Run a scan first." });
       return;
     }
+    const mediaId = Number(row.id);
 
     const inputUrl = transcodeInputUrl(chatId, messageId);
+    const probe = String(req.query.probe || "").toLowerCase() === "1";
+    if (probe) {
+      const result = await runProbeFfmpeg(inputUrl);
+      if (result.ok) {
+        db.clearTranscodeFailure(mediaId);
+        res.json({ ok: true });
+      } else {
+        db.recordTranscodeFailure(mediaId, summarizeError(result.error, result.detail));
+        res.status(500).json(result);
+      }
+      return;
+    }
+
     const args = [
       "-hide_banner",
       "-loglevel",
@@ -192,6 +302,7 @@ async function transcodeMedia(req, res, next) {
     });
 
     ffmpeg.on("error", (error) => {
+      db.recordTranscodeFailure(mediaId, summarizeError("Failed to start ffmpeg", error?.message));
       if (!res.headersSent) {
         res.status(500).json({
           error: "Failed to start ffmpeg. Install ffmpeg and set FFMPEG_BIN if needed.",
@@ -252,6 +363,7 @@ async function transcodeMedia(req, res, next) {
       }
 
       if (code !== 0) {
+        db.recordTranscodeFailure(mediaId, summarizeError("Transcoding failed", ffmpegError || `ffmpeg exited with code ${code}`));
         if (!res.headersSent) {
           res.status(500).json({
             error: "Transcoding failed",
@@ -264,11 +376,15 @@ async function transcodeMedia(req, res, next) {
       }
 
       if (!wroteAnyOutput && !res.headersSent) {
+        db.recordTranscodeFailure(mediaId, summarizeError("Transcoding produced no output", ffmpegError));
         res.status(500).json({
           error: "Transcoding produced no output",
           detail: ffmpegError || "ffmpeg exited without media output"
         });
+        return;
       }
+
+      db.clearTranscodeFailure(mediaId);
     });
   } catch (error) {
     next(error);

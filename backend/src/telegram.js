@@ -78,9 +78,25 @@ function persistActiveSession() {
   );
 }
 
+async function closeClient(client) {
+  if (!client) {
+    return;
+  }
+  try {
+    await client.disconnect();
+  } catch {
+    // Best-effort cleanup.
+  }
+}
+
 async function loginStart({ apiId, apiHash, phoneNumber }) {
   if (!apiId || !apiHash || !phoneNumber) {
     throw new Error("apiId, apiHash and phoneNumber are required");
+  }
+
+  if (pending?.client) {
+    await closeClient(pending.client);
+    pending = null;
   }
 
   const client = buildClient({ apiId, apiHash, session: "" });
@@ -379,9 +395,43 @@ async function* streamDocument(row, rangeStart, rangeEnd, chunkSize) {
   }
 }
 
-async function refreshDocumentReference(chatId, messageId) {
+async function resolveEntityByChatId(chatId, hints = {}) {
   const client = await getClient();
-  const entity = await client.getEntity(chatId);
+  const raw = String(chatId || "").trim();
+  const candidates = Array.from(new Set(
+    [raw, hints.username, hints.title]
+      .map((v) => String(v || "").trim())
+      .filter(Boolean)
+  ));
+
+  for (const candidate of candidates) {
+    try {
+      return await client.getEntity(candidate);
+    } catch {
+      // Try next candidate.
+    }
+  }
+
+  const dialogs = await client.getDialogs({});
+  for (const dialog of dialogs) {
+    const entity = dialog?.entity;
+    if (!entity) {
+      continue;
+    }
+    const dialogChatId = String(utils.getPeerId(entity));
+    const username = String(entity?.username || "").trim();
+    const title = String(dialog?.title || "").trim();
+    if (dialogChatId === raw || (username && candidates.includes(username)) || (title && candidates.includes(title))) {
+      return entity;
+    }
+  }
+
+  throw new Error(`Unable to resolve Telegram entity for chat_id=${raw}`);
+}
+
+async function refreshDocumentReference(chatId, messageId, hints = {}) {
+  const client = await getClient();
+  const entity = await resolveEntityByChatId(chatId, hints);
   const messages = await client.getMessages(entity, { ids: [Number(messageId)] });
   const message = Array.isArray(messages) ? messages[0] : messages;
   if (!message) {
@@ -390,11 +440,40 @@ async function refreshDocumentReference(chatId, messageId) {
   return parseMediaFromMessage({ chatId: String(chatId), message });
 }
 
+async function logout() {
+  const activeClient = active?.client || null;
+  const pendingClient = pending?.client || null;
+  active = null;
+  pending = null;
+
+  if (activeClient) {
+    try {
+      await activeClient.invoke(new Api.auth.LogOut());
+    } catch {
+      // Ignore logout RPC failures and continue local cleanup.
+    }
+  }
+
+  await closeClient(activeClient);
+  if (pendingClient && pendingClient !== activeClient) {
+    await closeClient(pendingClient);
+  }
+
+  if (fs.existsSync(config.sessionPath)) {
+    try {
+      fs.rmSync(config.sessionPath, { force: true });
+    } catch {
+      // Ignore filesystem cleanup errors.
+    }
+  }
+}
+
 module.exports = {
   restoreSessionFromDisk,
   loginStart,
   loginVerifyCode,
   loginVerifyPassword,
+  logout,
   authStatus,
   getClient,
   listDialogs,

@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
-import { formatBytes, formatDuration, percentProgress } from "../lib/format";
+import { ClockIcon, DiskIcon, StarIcon } from "./Icons";
+import { formatBytes, formatDuration, mediaDisplayTitle, percentProgress } from "../lib/format";
 
 function MediaCard({ media, onToggleWatchlist }) {
   const poster = media.tmdb_poster || media.tmdb_backdrop;
@@ -26,15 +27,24 @@ function MediaCard({ media, onToggleWatchlist }) {
 
       <div className="space-y-2 p-3">
         <h3 className="line-clamp-2 text-sm font-semibold text-slate-100" title={media.file_name}>
-          {media.tmdb_title || media.file_name}
+          {mediaDisplayTitle(media)}
         </h3>
         <p className="line-clamp-1 text-xs text-slate-400">{media.chat_title}</p>
         <div className="flex items-center justify-between text-xs text-slate-400">
-          <span>{formatDuration(media.duration_seconds)}</span>
-          <span>{formatBytes(media.size_bytes)}</span>
+          <span className="inline-flex items-center gap-1">
+            <ClockIcon className="h-3.5 w-3.5" />
+            {formatDuration(media.duration_seconds)}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <DiskIcon className="h-3.5 w-3.5" />
+            {formatBytes(media.size_bytes)}
+          </span>
         </div>
         <button className="button-muted w-full" onClick={() => onToggleWatchlist(media)}>
-          {media.in_watchlist ? "Remove Watchlist" : "Add to Watchlist"}
+          <span className="inline-flex items-center gap-2">
+            <StarIcon className="h-4 w-4" />
+            {media.in_watchlist ? "Remove Watchlist" : "Add to Watchlist"}
+          </span>
         </button>
       </div>
     </article>

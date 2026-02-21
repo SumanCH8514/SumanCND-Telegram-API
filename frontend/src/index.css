@@ -25,6 +25,10 @@ body {
   @apply w-full rounded-lg border border-slate-700 bg-panelAlt px-3 py-2 text-sm text-slate-100 placeholder:text-slate-400 focus:border-accent focus:outline-none;
 }
 
+.input-with-icon {
+  padding-left: 2.5rem !important;
+}
+
 .button {
   @apply inline-flex items-center justify-center rounded-lg bg-accent px-3 py-2 text-sm font-semibold text-slate-950 transition hover:brightness-110;
 }

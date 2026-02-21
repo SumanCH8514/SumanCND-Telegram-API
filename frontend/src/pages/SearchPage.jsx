@@ -29,7 +29,7 @@ function SearchPage() {
 
   return (
     <div className="space-y-4">
-      <div className="panel p-4">
+      <div className="panel p-3 sm:p-4">
         <SearchBar value={q} onChange={setQ} placeholder="Search filename, metadata, chat name" />
       </div>
 
@@ -37,7 +37,7 @@ function SearchPage() {
         <p className="text-sm text-slate-400">Type at least 2 characters to search.</p>
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 md:gap-4 xl:grid-cols-3 2xl:grid-cols-4">
         {results.map((item) => (
           <MediaCard
             key={item.id}

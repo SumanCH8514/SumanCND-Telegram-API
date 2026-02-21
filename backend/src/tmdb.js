@@ -25,29 +25,105 @@ async function tmdbFetch(path, apiKey, query = {}) {
   return res.json();
 }
 
-async function enrichFromFilename(fileName, apiKey) {
+function filenameBase(fileName = "") {
+  return String(fileName).replace(/\.[^.]+$/, "").trim();
+}
+
+function isEpisodeTitleOnly(fileName = "") {
+  const base = filenameBase(fileName);
+  return /^\d{1,4}\s*[-._]/.test(base) || /^ep(?:isode)?\s*\d{1,4}\b/i.test(base);
+}
+
+function buildSearchCandidates(fileName, chatTitle) {
+  const parsedFile = parseTitleFromFilename(fileName);
+  const parsedChat = chatTitle ? parseTitleFromFilename(chatTitle) : null;
+  const candidates = [];
+
+  const preferChatFirst = Boolean(parsedChat?.query) && (parsedFile.mediaType === "tv" || isEpisodeTitleOnly(fileName));
+  if (preferChatFirst) {
+    candidates.push({
+      mediaType: "tv",
+      query: parsedChat.query,
+      year: parsedChat.year
+    });
+  }
+
+  if (parsedFile.query) {
+    candidates.push({
+      mediaType: parsedFile.mediaType || "multi",
+      query: parsedFile.query,
+      year: parsedFile.year
+    });
+  }
+
+  if (parsedChat?.query) {
+    const mediaType = parsedFile.mediaType === "tv" ? "tv" : parsedChat.mediaType || "multi";
+    const duplicate = candidates.some((c) => c.query.toLowerCase() === parsedChat.query.toLowerCase() && c.mediaType === mediaType);
+    if (!duplicate) {
+      candidates.push({
+        mediaType,
+        query: parsedChat.query,
+        year: parsedChat.year
+      });
+    }
+  }
+
+  return candidates;
+}
+
+function pickBestResult(results = []) {
+  if (!results.length) {
+    return null;
+  }
+  return [...results].sort((a, b) => {
+    const aScore = (a.popularity || 0) + (a.vote_count || 0) * 0.1;
+    const bScore = (b.popularity || 0) + (b.vote_count || 0) * 0.1;
+    return bScore - aScore;
+  })[0];
+}
+
+async function enrichFromFilename(fileName, apiKey, options = {}) {
   if (!apiKey) {
     return null;
   }
 
-  const parsed = parseTitleFromFilename(fileName);
-  if (!parsed.query) {
+  const candidates = buildSearchCandidates(fileName, options.chatTitle);
+  if (!candidates.length) {
     return null;
   }
 
-  const endpoint = parsed.mediaType === "tv" ? "/search/tv" : parsed.mediaType === "movie" ? "/search/movie" : "/search/multi";
-  const result = await tmdbFetch(endpoint, apiKey, {
-    query: parsed.query,
-    include_adult: false,
-    year: parsed.year
-  });
+  let best = null;
+  let parsed = null;
+  for (const candidate of candidates) {
+    const endpoint = candidate.mediaType === "tv" ? "/search/tv" : candidate.mediaType === "movie" ? "/search/movie" : "/search/multi";
+    const searchParams = {
+      query: candidate.query,
+      include_adult: false
+    };
+    if (candidate.mediaType === "movie" && candidate.year) {
+      searchParams.year = candidate.year;
+    }
+    if (candidate.mediaType === "tv" && candidate.year) {
+      searchParams.first_air_date_year = candidate.year;
+    }
 
-  const best = (result.results || [])[0];
+    const result = await tmdbFetch(endpoint, apiKey, searchParams);
+    const picked = pickBestResult(result.results || []);
+    if (!picked) {
+      continue;
+    }
+
+    best = picked;
+    parsed = candidate;
+    if (best.poster_path || best.backdrop_path) {
+      break;
+    }
+  }
   if (!best) {
     return null;
   }
 
-  const mediaType = best.media_type || parsed.mediaType;
+  const mediaType = best.media_type || parsed.mediaType || "multi";
   let details = null;
 
   if (mediaType === "tv") {
@@ -55,6 +131,13 @@ async function enrichFromFilename(fileName, apiKey) {
   } else if (mediaType === "movie") {
     details = await tmdbFetch(`/movie/${best.id}`, apiKey, { append_to_response: "credits" });
   }
+
+  const genres = (details?.genres || []).map((g) => g?.name).filter(Boolean);
+  const originalLanguage = details?.original_language || best?.original_language || null;
+  const originCountries = details?.origin_country || [];
+  const isAnimated = genres.some((name) => /animation/i.test(String(name)));
+  const isJapanese = originalLanguage === "ja" || originCountries.includes("JP");
+  const isAnime = Boolean(isAnimated && isJapanese);
 
   return {
     type: mediaType,
@@ -67,7 +150,11 @@ async function enrichFromFilename(fileName, apiKey) {
     extra: {
       cast: details?.credits?.cast?.slice(0, 10) || [],
       seasons: details?.seasons || null,
-      episodeHint: parsed.mediaType === "tv" ? { season: parsed.season, episode: parsed.episode } : null
+      genres,
+      originalLanguage,
+      originCountries,
+      isAnime,
+      sourceQuery: parsed.query
     }
   };
 }

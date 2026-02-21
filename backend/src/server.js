@@ -14,6 +14,19 @@ const { encryptString, decryptString } = require("./security");
 const app = express();
 
 app.disable("x-powered-by");
+if (config.appBasePath !== "/") {
+  app.use((req, _res, next) => {
+    const originalUrl = String(req.url || "/");
+    const queryIndex = originalUrl.indexOf("?");
+    const pathname = queryIndex >= 0 ? originalUrl.slice(0, queryIndex) : originalUrl;
+    if (pathname === config.appBasePath || pathname.startsWith(`${config.appBasePath}/`)) {
+      const strippedPath = pathname.slice(config.appBasePath.length) || "/";
+      const suffix = queryIndex >= 0 ? originalUrl.slice(queryIndex) : "";
+      req.url = `${strippedPath}${suffix}`;
+    }
+    next();
+  });
+}
 app.use(helmet({
   crossOriginResourcePolicy: false,
   contentSecurityPolicy: false
@@ -52,13 +65,21 @@ const tmdbSchema = z.object({
   apiKey: z.string().min(10)
 });
 
+const technicalSchema = z.object({
+  durationSeconds: z.number().positive().optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional()
+});
+
 let scanState = {
   running: false,
   startedAt: null,
   endedAt: null,
   processedChats: 0,
   processedMedia: 0,
-  error: null
+  error: null,
+  stopRequested: false,
+  stopped: false
 };
 
 function getTmdbApiKey() {
@@ -76,6 +97,14 @@ function getTmdbApiKey() {
   return row.value;
 }
 
+function getTmdbMaskedKey() {
+  const apiKey = getTmdbApiKey();
+  if (!apiKey) {
+    return null;
+  }
+  return `xxx${String(apiKey).slice(-9)}`;
+}
+
 async function runScan() {
   if (scanState.running) {
     return;
@@ -87,7 +116,9 @@ async function runScan() {
     endedAt: null,
     processedChats: 0,
     processedMedia: 0,
-    error: null
+    error: null,
+    stopRequested: false,
+    stopped: false
   };
 
   try {
@@ -95,6 +126,11 @@ async function runScan() {
     const tmdbApiKey = getTmdbApiKey();
 
     for (const dialog of dialogs) {
+      if (scanState.stopRequested) {
+        scanState.stopped = true;
+        break;
+      }
+
       db.upsertChat({
         chat_id: dialog.chatId,
         title: dialog.title,
@@ -106,6 +142,11 @@ async function runScan() {
       scanState.processedChats += 1;
 
       for await (const media of telegram.iterChatMedia(dialog.entity, dialog.chatId, config.maxScanMessagesPerChat)) {
+        if (scanState.stopRequested) {
+          scanState.stopped = true;
+          break;
+        }
+
         db.upsertMedia(media);
         scanState.processedMedia += 1;
 
@@ -113,7 +154,9 @@ async function runScan() {
           const saved = db.getMediaByChatAndMessage(media.chat_id, media.message_id);
           if (saved && !saved.tmdb_id) {
             try {
-              const enriched = await enrichFromFilename(saved.file_name, tmdbApiKey);
+              const enriched = await enrichFromFilename(saved.file_name, tmdbApiKey, {
+                chatTitle: dialog.title
+              });
               if (enriched) {
                 db.updateTmdb(saved.id, enriched);
               }
@@ -122,6 +165,11 @@ async function runScan() {
             }
           }
         }
+      }
+
+      if (scanState.stopRequested) {
+        scanState.stopped = true;
+        break;
       }
     }
   } catch (error) {
@@ -177,12 +225,30 @@ app.get("/api/auth/status", (_req, res) => {
   res.json(telegram.authStatus());
 });
 
+app.post("/api/logout", async (_req, res, next) => {
+  try {
+    await telegram.logout();
+    res.json({ ok: true, auth: telegram.authStatus() });
+  } catch (error) {
+    next(error);
+  }
+});
+
 app.post("/api/scan", async (_req, res) => {
   if (scanState.running) {
     res.status(409).json({ error: "Scan already running", scanState });
     return;
   }
   runScan();
+  res.status(202).json({ accepted: true, scanState });
+});
+
+app.post("/api/scan/stop", (_req, res) => {
+  if (!scanState.running) {
+    res.status(409).json({ error: "No active scan", scanState });
+    return;
+  }
+  scanState.stopRequested = true;
   res.status(202).json({ accepted: true, scanState });
 });
 
@@ -214,6 +280,59 @@ app.get("/api/media/:id", (req, res) => {
     return;
   }
   res.json(row);
+});
+
+app.post("/api/media/:id/technical", (req, res, next) => {
+  try {
+    const mediaId = Number(req.params.id);
+    const body = technicalSchema.parse(req.body || {});
+    const existing = db.getMediaById(mediaId);
+    if (!existing) {
+      res.status(404).json({ error: "Media not found" });
+      return;
+    }
+    db.updateMediaTechnicalMetadata(mediaId, body);
+    res.json({ ok: true, media: db.getMediaById(mediaId) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/media/:id/enrich", async (req, res, next) => {
+  try {
+    const mediaId = Number(req.params.id);
+    const existing = db.getMediaById(mediaId);
+    if (!existing) {
+      res.status(404).json({ error: "Media not found" });
+      return;
+    }
+
+    const tmdbApiKey = getTmdbApiKey();
+    if (!tmdbApiKey) {
+      res.json({ ok: false, media: existing, enriched: false, reason: "tmdb_not_configured" });
+      return;
+    }
+
+    try {
+      const enriched = await enrichFromFilename(existing.file_name, tmdbApiKey, {
+        chatTitle: existing.chat_title
+      });
+      if (enriched) {
+        db.updateTmdb(mediaId, enriched);
+      }
+      res.json({ ok: true, media: db.getMediaById(mediaId), enriched: Boolean(enriched) });
+    } catch (tmdbError) {
+      res.json({
+        ok: false,
+        media: existing,
+        enriched: false,
+        reason: "tmdb_lookup_failed",
+        detail: String(tmdbError?.message || tmdbError)
+      });
+    }
+  } catch (error) {
+    next(error);
+  }
 });
 
 app.get("/api/search", (req, res) => {
@@ -270,10 +389,13 @@ app.post("/api/settings/tmdb", (req, res, next) => {
 
 app.get("/api/settings", (_req, res) => {
   const tmdb = db.getSetting("tmdb_api_key");
+  const info = db.getInformationStats();
   res.json({
     tmdbConfigured: Boolean(tmdb),
+    tmdbMaskedKey: getTmdbMaskedKey(),
     scanState,
-    auth: telegram.authStatus()
+    auth: telegram.authStatus(),
+    info
   });
 });
 
@@ -281,9 +403,10 @@ app.get("/", (_req, res) => {
   res.json({
     service: "SumanCND Backend",
     status: "ok",
-    frontend: "http://localhost:5173",
-    health: "/api/health",
-    authStatus: "/api/auth/status"
+    basePath: config.appBasePath,
+    frontend: config.appBasePath,
+    health: `${config.apiBasePath}/health`,
+    authStatus: `${config.apiBasePath}/auth/status`
   });
 });
 

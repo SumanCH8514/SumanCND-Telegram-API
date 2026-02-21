@@ -18,6 +18,7 @@ Optional alternative names:
 - TMDB metadata enrichment (user-provided API key)
 - Watchlist and playback resume
 - React + Tailwind + Video.js UI
+- PWA support (installable app + offline shell)
 
 ## Monorepo Structure
 
@@ -42,7 +43,14 @@ Edit `backend/.env`:
 
 - `SUMANCND_SECRET` to a strong random value
 - `PORT` if needed
+- `APP_BASE_PATH=/SumanCND` for subfolder hosting
 - `FFMPEG_BIN` if ffmpeg is not on PATH (example: `C:\\ffmpeg\\bin\\ffmpeg.exe`)
+
+Create `frontend/.env.production`:
+
+```bash
+VITE_APP_BASE_PATH=/SumanCND
+```
 
 ## Development
 
@@ -58,6 +66,38 @@ npm run dev
 ```bash
 npm run build
 npm run start
+```
+
+## PWA
+
+- Manifest: `frontend/public/manifest.webmanifest`
+- Service Worker: `frontend/public/sw.js`
+- Offline fallback page: `frontend/public/offline.html`
+- Service worker auto-registers in production builds.
+
+## DirectAdmin Deployment (`/SumanCND`)
+
+1. Build frontend:
+
+```bash
+npm --workspace frontend run build
+```
+
+2. Upload `frontend/dist/*` to your public folder subpath `SumanCND`.
+
+3. Run backend with `APP_BASE_PATH=/SumanCND` so API works at `/SumanCND/api/*`.
+
+4. Configure reverse proxy for `/SumanCND/api` to your Node backend port.
+
+5. Add SPA rewrite in the `SumanCND` web root `.htaccess`:
+
+```apache
+RewriteEngine On
+RewriteBase /SumanCND/
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+RewriteRule ^ index.html [L]
 ```
 
 ## Privacy Model

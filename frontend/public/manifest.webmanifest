@@ -1,0 +1,26 @@
+{
+  "name": "SumanCND Telegram API",
+  "short_name": "SumanCND",
+  "description": "Telegram media streaming library with local-first privacy.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0c1117",
+  "theme_color": "#0c1117",
+  "lang": "en",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "./SumanCND-logo.png",
+      "sizes": "500x500",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./SumanCND-logo.png",
+      "sizes": "500x500",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

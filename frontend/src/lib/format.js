@@ -27,3 +27,28 @@ export function percentProgress(position, duration) {
   if (!duration || duration <= 0) return 0;
   return Math.max(0, Math.min(100, (position / duration) * 100));
 }
+
+function isEpisodeLikeFileName(fileName = "") {
+  const value = String(fileName);
+  return /^\s*\d{1,4}\s*[-_.]/.test(value)
+    || /\bS\d{1,2}\s*E\d{1,3}\b/i.test(value)
+    || /\b(?:EP|Episode)\s*\d{1,3}\b/i.test(value);
+}
+
+export function mediaDisplayTitle(media) {
+  const fileName = media?.file_name || "";
+  const tmdbTitle = media?.tmdb_title || "";
+  const mediaType = String(media?.tmdb_type || "").toLowerCase();
+
+  // Episode entries should keep their episode-level filename/title.
+  if (mediaType === "tv" || isEpisodeLikeFileName(fileName)) {
+    return fileName || tmdbTitle || "Unknown";
+  }
+
+  // Movies should prefer canonical TMDB title.
+  if (mediaType === "movie") {
+    return tmdbTitle || fileName || "Unknown";
+  }
+
+  return tmdbTitle || fileName || "Unknown";
+}

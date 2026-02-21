@@ -1,8 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-function VideoPlayer({ src, sourceType, poster, onProgress, onPlaybackError, startAt = 0 }) {
+function VideoPlayer({
+  src,
+  sourceType,
+  poster,
+  onProgress,
+  onMetadata,
+  onPlaybackError,
+  startAt = 0,
+  externalErrorText = ""
+}) {
   const videoRef = useRef(null);
   const onProgressRef = useRef(onProgress);
+  const onMetadataRef = useRef(onMetadata);
   const onPlaybackErrorRef = useRef(onPlaybackError);
   const [errorText, setErrorText] = useState("");
   const [playbackRate, setPlaybackRate] = useState(1);
@@ -10,6 +20,10 @@ function VideoPlayer({ src, sourceType, poster, onProgress, onPlaybackError, sta
   useEffect(() => {
     onProgressRef.current = onProgress;
   }, [onProgress]);
+
+  useEffect(() => {
+    onMetadataRef.current = onMetadata;
+  }, [onMetadata]);
 
   useEffect(() => {
     onPlaybackErrorRef.current = onPlaybackError;
@@ -31,6 +45,11 @@ function VideoPlayer({ src, sourceType, poster, onProgress, onPlaybackError, sta
     }
 
     const onLoadedMetadata = () => {
+      onMetadataRef.current?.({
+        duration: Number.isFinite(video.duration) ? video.duration : null,
+        width: video.videoWidth || null,
+        height: video.videoHeight || null
+      });
       if (startAt > 0) {
         try {
           video.currentTime = startAt;
@@ -89,9 +108,11 @@ function VideoPlayer({ src, sourceType, poster, onProgress, onPlaybackError, sta
     }
   };
 
+  const displayErrorText = externalErrorText || errorText;
+
   return (
-    <div className="panel overflow-hidden p-2">
-      <div className="mb-2 flex items-center justify-end gap-2 px-1">
+    <div className="panel overflow-hidden p-2 sm:p-3">
+      <div className="mb-2 flex flex-wrap items-center justify-end gap-2 px-1">
         <label className="text-xs text-slate-300">
           Speed
           <select
@@ -116,7 +137,7 @@ function VideoPlayer({ src, sourceType, poster, onProgress, onPlaybackError, sta
         </button>
       </div>
 
-      <div className="relative h-[240px] w-full overflow-hidden rounded-lg bg-black sm:h-[320px] lg:h-[460px]">
+      <div className="relative h-[210px] w-full overflow-hidden rounded-lg bg-black sm:h-[320px] lg:h-[460px]">
         <video
           ref={videoRef}
           controls
@@ -126,10 +147,10 @@ function VideoPlayer({ src, sourceType, poster, onProgress, onPlaybackError, sta
         />
       </div>
 
-      {errorText ? (
-        <p className="px-1 pt-3 text-sm text-amber-300">{errorText}</p>
+      {displayErrorText ? (
+        <p className="px-1 pt-3 text-sm text-amber-300">{displayErrorText}</p>
       ) : null}
-      {errorText ? (
+      {displayErrorText ? (
         <a className="px-1 pt-1 text-xs text-slate-300 underline" href={src} target="_blank" rel="noreferrer">
           Open direct stream URL
         </a>

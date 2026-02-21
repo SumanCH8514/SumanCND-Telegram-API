@@ -69,10 +69,19 @@ CREATE TABLE IF NOT EXISTS settings (
   encrypted INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS transcode_failures (
+  media_id INTEGER PRIMARY KEY,
+  failure_count INTEGER NOT NULL DEFAULT 1,
+  last_error TEXT,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (media_id) REFERENCES media(id) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS idx_media_chat ON media(chat_id);
 CREATE INDEX IF NOT EXISTS idx_media_added_at ON media(added_at DESC);
 CREATE INDEX IF NOT EXISTS idx_media_search_file ON media(file_name);
 CREATE INDEX IF NOT EXISTS idx_media_search_tmdb_title ON media(tmdb_title);
+CREATE INDEX IF NOT EXISTS idx_transcode_failures_updated_at ON transcode_failures(updated_at DESC);
 `);
 
 const stmt = {
@@ -132,6 +141,14 @@ const stmt = {
   setSetting: db.prepare(`
     INSERT INTO settings (key, value, encrypted) VALUES (@key, @value, @encrypted)
     ON CONFLICT(key) DO UPDATE SET value = excluded.value, encrypted = excluded.encrypted
+  `),
+  upsertTranscodeFailure: db.prepare(`
+    INSERT INTO transcode_failures (media_id, failure_count, last_error, updated_at)
+    VALUES (@media_id, 1, @last_error, @updated_at)
+    ON CONFLICT(media_id) DO UPDATE SET
+      failure_count = transcode_failures.failure_count + 1,
+      last_error = excluded.last_error,
+      updated_at = excluded.updated_at
   `)
 };
 
@@ -217,7 +234,14 @@ function getMediaById(id) {
 
 function getMediaByChatAndMessage(chatId, messageId) {
   return db.prepare(`
-    SELECT * FROM media WHERE chat_id = ? AND message_id = ?
+    SELECT
+      m.*,
+      c.title AS chat_title,
+      c.type AS chat_type,
+      c.username AS chat_username
+    FROM media m
+    LEFT JOIN chats c ON c.chat_id = m.chat_id
+    WHERE m.chat_id = ? AND m.message_id = ?
   `).get(chatId, messageId);
 }
 
@@ -243,6 +267,22 @@ function updateTmdb(mediaId, tmdb) {
     tmdb_poster: tmdb?.poster || null,
     tmdb_backdrop: tmdb?.backdrop || null,
     tmdb_extra_json: tmdb?.extra ? JSON.stringify(tmdb.extra) : null
+  });
+}
+
+function updateMediaTechnicalMetadata(mediaId, technical = {}) {
+  db.prepare(`
+    UPDATE media
+    SET
+      duration_seconds = COALESCE(@duration_seconds, duration_seconds),
+      width = COALESCE(@width, width),
+      height = COALESCE(@height, height)
+    WHERE id = @id
+  `).run({
+    id: mediaId,
+    duration_seconds: technical.durationSeconds != null ? Math.round(Number(technical.durationSeconds)) : null,
+    width: technical.width != null ? Math.round(Number(technical.width)) : null,
+    height: technical.height != null ? Math.round(Number(technical.height)) : null
   });
 }
 
@@ -283,6 +323,54 @@ function getScanStats() {
   return db.prepare(`SELECT COUNT(*) AS mediaCount FROM media`).get();
 }
 
+function recordTranscodeFailure(mediaId, errorText = "") {
+  const id = Number(mediaId);
+  if (!Number.isFinite(id) || id <= 0) {
+    return;
+  }
+  stmt.upsertTranscodeFailure.run({
+    media_id: id,
+    last_error: String(errorText || "").slice(0, 4000),
+    updated_at: Date.now()
+  });
+}
+
+function clearTranscodeFailure(mediaId) {
+  const id = Number(mediaId);
+  if (!Number.isFinite(id) || id <= 0) {
+    return;
+  }
+  db.prepare(`DELETE FROM transcode_failures WHERE media_id = ?`).run(id);
+}
+
+function getInformationStats() {
+  const totals = db.prepare(`
+    SELECT
+      (SELECT COUNT(*) FROM media) AS totalMedia,
+      (SELECT COUNT(*) FROM chats) AS totalChats,
+      (SELECT COUNT(*) FROM watchlist) AS totalWatchlist,
+      (SELECT COUNT(*) FROM playback WHERE position_seconds > 0) AS totalInProgress
+  `).get();
+
+  const transcode = db.prepare(`
+    SELECT
+      COUNT(*) AS failedItems,
+      COALESCE(SUM(failure_count), 0) AS failedAttempts,
+      MAX(updated_at) AS lastFailedAt
+    FROM transcode_failures
+  `).get();
+
+  return {
+    totalMedia: Number(totals?.totalMedia || 0),
+    totalChats: Number(totals?.totalChats || 0),
+    totalWatchlist: Number(totals?.totalWatchlist || 0),
+    totalInProgress: Number(totals?.totalInProgress || 0),
+    transcodeFailedItems: Number(transcode?.failedItems || 0),
+    transcodeFailedAttempts: Number(transcode?.failedAttempts || 0),
+    transcodeLastFailedAt: transcode?.lastFailedAt ? Number(transcode.lastFailedAt) : null
+  };
+}
+
 module.exports = {
   db,
   upsertChat: (payload) => stmt.upsertChat.run(payload),
@@ -292,11 +380,15 @@ module.exports = {
   getMediaById,
   getMediaByChatAndMessage,
   updateTmdb,
+  updateMediaTechnicalMetadata,
   setWatchlist,
   listWatchlist,
   savePlayback,
   getPlayback,
   saveSetting,
   getSetting,
-  getScanStats
+  getScanStats,
+  recordTranscodeFailure,
+  clearTranscodeFailure,
+  getInformationStats
 };
